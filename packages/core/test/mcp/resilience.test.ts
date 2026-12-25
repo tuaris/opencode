@@ -37,15 +37,40 @@ describe("MCP reconnect", () => {
     }),
   )
 
-  it.effect("bounds cold-start retries to six growing delays", () =>
+  it.effect("caps cold-start backoff at five minutes without limiting attempts", () =>
     Effect.sync(() => {
       const delays: number[] = []
-      let retry = McpResilience.nextColdStartRetry(undefined, 0)
-      while (retry) {
-        delays.push(retry.retryAt)
+      let retry: McpResilience.Retry | undefined
+      for (let attempt = 0; attempt < 8; attempt++) {
         retry = McpResilience.nextColdStartRetry(retry, 0)
+        delays.push(retry.retryAt)
       }
-      expect(delays).toEqual([2_000, 8_000, 32_000, 128_000, 512_000, 2_048_000])
+      expect(delays).toEqual([2_000, 8_000, 32_000, 128_000, 300_000, 300_000, 300_000, 300_000])
+    }),
+  )
+
+  it.effect("reconnects a server that stayed down for hours after boot", () =>
+    Effect.gen(function* () {
+      const fake = fakeStdio()
+      fake.state.broken = "docker is not running"
+      const place = yield* open(fake)
+      yield* place.settled("fixture")
+
+      for (let attempt = 2; attempt <= 12; attempt++) {
+        yield* TestClock.adjust("20 minutes")
+        yield* place.mcpTool.flush
+        yield* until(
+          "the failed retry",
+          Effect.all([Effect.sync(() => fake.state.spawns), place.status("fixture")]),
+          ([spawns, status]) => spawns === attempt && status?.status === "failed",
+        )
+      }
+
+      fake.state.broken = undefined
+      yield* TestClock.adjust("5 minutes")
+      yield* place.mcpTool.flush
+      yield* until("the revived connection", place.status("fixture"), (status) => status?.status === "connected")
+      expect((yield* place.mcp.tools()).map((tool) => tool.name)).toEqual(["echo"])
     }),
   )
 
