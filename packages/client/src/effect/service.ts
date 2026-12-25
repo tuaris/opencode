@@ -4,7 +4,7 @@ import { contenderPool, spawnServiceContender } from "../service-contender.js"
 import { defaultEnsureTiming, ensureTiming, type EnsureTiming } from "../service-timing.js"
 import { matchesVersion } from "../service-version.js"
 import { PtyHandoff } from "../pty-handoff.js"
-import { decide, fallback, headers, probeResult, same } from "../service-probe.js"
+import { decide, fallback, headers, managedDown, probeResult, same, timedOut } from "../service-probe.js"
 
 export * from "../service.js"
 export { headers }
@@ -51,6 +51,7 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
   const pool = contenderPool(timing)
   let timeouts: { readonly info: Info; readonly count: number } | undefined
   let announced = false
+  let lastSeen = Date.now()
   const announce = (reason: "missing" | "version-mismatch", previousVersion?: string) =>
     Effect.sync(() => {
       if (announced) return
@@ -72,7 +73,9 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
     const registration = yield* registered(options.file, timing.requestTimeout)
     const info = registration.info
     const service = registration.service
-    if (registration.timedOut && info !== undefined) {
+    // A server that accepts connections but answers late is running.
+    if (service !== undefined || registration.timedOut) lastSeen = Date.now()
+    if (registration.timedOut && info !== undefined && !options.managed) {
       timeouts = {
         info,
         count: timeouts !== undefined && same(timeouts.info, info) ? timeouts.count + 1 : 1,
@@ -105,6 +108,11 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
       return Option.none()
     }
 
+    if (options.managed) {
+      if (Date.now() - lastSeen >= timing.managedTimeout) return yield* Effect.fail(managedDown())
+      return Option.none()
+    }
+
     const failed = pool.reap()
     if (failed !== undefined) return yield* Effect.fail(failed)
     if (pool.shouldRecruit(info !== undefined)) {
@@ -121,8 +129,7 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
     }),
     Effect.ensuring(Effect.sync(() => pool.releaseAll())),
   )
-  if (Option.isNone(found))
-    return yield* Effect.fail(pool.failure() ?? new Error("Timed out waiting for the background service to start"))
+  if (Option.isNone(found)) return yield* Effect.fail(pool.failure() ?? timedOut(options))
   return found.value.endpoint
 })
 

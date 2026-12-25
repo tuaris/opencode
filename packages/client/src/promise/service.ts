@@ -4,7 +4,7 @@ import { contenderPool, spawnServiceContender } from "../service-contender.js"
 import { defaultEnsureTiming, ensureTiming, type EnsureTiming } from "../service-timing.js"
 import { matchesVersion } from "../service-version.js"
 import { PtyHandoff } from "../pty-handoff.js"
-import { decide, fallback, headers, probeResult, same } from "../service-probe.js"
+import { decide, fallback, headers, managedDown, probeResult, same, timedOut } from "../service-probe.js"
 
 export * from "../service.js"
 export { fallback, headers }
@@ -31,6 +31,7 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
   const pool = contenderPool(timing)
   let timeouts: { readonly info: Info; readonly count: number } | undefined
   let announced = false
+  let lastSeen = Date.now()
 
   const announce = (reason: "missing" | "version-mismatch", previousVersion?: string) => {
     if (announced) return
@@ -49,10 +50,11 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
 
   try {
     while (true) {
-      if (Date.now() >= deadline)
-        throw pool.failure() ?? new Error("Timed out waiting for the background service to start")
+      if (Date.now() >= deadline) throw pool.failure() ?? timedOut(options)
       const registration = await registered(options.file, timing.requestTimeout)
-      if (registration.timedOut && registration.info !== undefined) {
+      // A server that accepts connections but answers late is running.
+      if (registration.service !== undefined || registration.timedOut) lastSeen = Date.now()
+      if (registration.timedOut && registration.info !== undefined && !options.managed) {
         timeouts = {
           info: registration.info,
           count: timeouts !== undefined && same(timeouts.info, registration.info) ? timeouts.count + 1 : 1,
@@ -84,6 +86,8 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
           await stop({ file: options.file, pty: decision.pty }).catch(() => undefined)
           pool.evict(service.info.pid)
         }
+      } else if (options.managed) {
+        if (Date.now() - lastSeen >= timing.managedTimeout) throw managedDown()
       } else {
         const failed = pool.reap()
         if (failed !== undefined) throw failed

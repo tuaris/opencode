@@ -4,6 +4,7 @@ export type EnsureTiming = {
   readonly spawnDelay: number
   readonly maxSpawnDelay: number
   readonly promiseTimeout: number
+  readonly managedTimeout: number
   readonly stopPollInterval: number
   readonly stopPollAttempts: number
 }
@@ -19,6 +20,8 @@ export const defaultEnsureTiming: EnsureTiming = {
   spawnDelay: 5_000,
   maxSpawnDelay: 30_000,
   promiseTimeout: 120_000,
+  // How long a managed service may be down, for example during a restart, before a client gives up.
+  managedTimeout: 30_000,
   stopPollInterval: 50,
   stopPollAttempts: 100,
 }

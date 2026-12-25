@@ -32,6 +32,11 @@ export type EnsureOptions = DiscoverOptions & {
   readonly env?: Readonly<Record<string, string>>
   /** Called once before spawning a new service process. */
   readonly onStart?: (reason: EnsureReason, previousVersion?: string) => void
+  /**
+   * A service manager such as rc(8) or systemd owns the process. Wait for it, however slow it is, and
+   * never start, stop or replace it: a replacement would run with the caller's environment.
+   */
+  readonly managed?: boolean
 }
 
 /** Options used to stop the local OpenCode service. */

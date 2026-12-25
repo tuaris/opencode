@@ -15,6 +15,8 @@ import { RemoteTunnel } from "./remote-tunnel"
 
 export const Info = Schema.Struct({
   disabled: Schema.optional(Schema.Boolean),
+  // Set when a service manager such as rc(8) or systemd runs the service, so commands only connect to it.
+  managed: Schema.optional(Schema.Boolean),
   // Present when remote access is on. The route is generated, never user-set: the secret subdomain the service is
   // served on.
   remote: Schema.optional(Schema.Struct({ route: Schema.String })),
@@ -38,7 +40,7 @@ export class InvalidError extends Schema.TaggedError<InvalidError>()("ServiceCon
   }
 }
 
-const keys = ["disabled", "remote", "hostname", "port", "password", "cors", "env"] as const
+const keys = ["disabled", "managed", "remote", "hostname", "port", "password", "cors", "env"] as const
 type Key = (typeof keys)[number]
 
 const decodeInfo = Schema.decodeUnknownResult(Schema.fromJsonString(Info))
@@ -149,13 +151,22 @@ export const registrationFile = Effect.fnUntraced(function* () {
 })
 
 export const options = Effect.fnUntraced(function* (input: { readonly checkVersion?: boolean } = {}) {
+  const config = yield* read()
   return {
     file: yield* registrationFile(),
     version: input.checkVersion ? OPENCODE_VERSION : undefined,
-    env: processEnv((yield* read()).env),
+    env: processEnv(config.env),
     command: [...selfCommand(), "serve", "--service"],
+    managed: config.managed,
   }
 })
+
+/** Fail before stopping a service that only its service manager can start again. */
+export function assertRestartable(options: { readonly managed?: boolean }) {
+  return options.managed
+    ? Effect.fail(new Error("Background service is managed. Restart it with its service manager."))
+    : Effect.void
+}
 
 const matchesStar = /^\**[*?]\**$/
 
@@ -262,6 +273,9 @@ export const get = Effect.fn("cli.service-config.get")(function* (key?: string, 
     case "disabled": {
       return String((yield* read()).disabled ?? false)
     }
+    case "managed": {
+      return String((yield* read()).managed ?? false)
+    }
     case "remote": {
       return String((yield* read()).remote !== undefined)
     }
@@ -294,6 +308,11 @@ export const set = Effect.fn("cli.service-config.set")(function* (key: string, v
       if (value !== "true" && value !== "false") throw new Error("Disabled must be true or false")
       if (value === "true") yield* Service.stop(yield* options())
       yield* write({ ...(yield* read()), disabled: value === "true" })
+      return
+    }
+    case "managed": {
+      if (value !== "true" && value !== "false") throw new Error("Managed must be true or false")
+      yield* write({ ...(yield* read()), managed: value === "true" })
       return
     }
     case "remote": {
@@ -355,6 +374,11 @@ export const unset = Effect.fn("cli.service-config.unset")(function* (key: strin
   switch (selected) {
     case "disabled": {
       const { disabled: _disabled, ...next } = yield* read()
+      yield* write(next)
+      return
+    }
+    case "managed": {
+      const { managed: _managed, ...next } = yield* read()
       yield* write(next)
       return
     }

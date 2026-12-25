@@ -1,6 +1,6 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
-import type { DiscoverOptions, Endpoint, Info } from "./service.js"
+import type { DiscoverOptions, Endpoint, EnsureOptions, Info } from "./service.js"
 import { defaultEnsureTiming } from "./service-timing.js"
 import { matchesVersion } from "./service-version.js"
 
@@ -17,11 +17,17 @@ export type LocalService = {
 
 /**
  * What `ensure()` does with a registered service that answered: return it, keep polling while
- * it starts, replace it because its version does not meet the requirement, or fail.
+ * it starts, replace it because its version does not meet the requirement, or fail. Only its
+ * service manager may replace a managed service.
  */
-export function decide(service: LocalService, options: DiscoverOptions) {
-  if (!matchesVersion(service.version, options))
+export function decide(service: LocalService, options: DiscoverOptions & Pick<EnsureOptions, "managed">) {
+  if (!matchesVersion(service.version, options)) {
+    if (options.managed)
+      return fail(
+        `Background service runs version ${service.version ?? "unknown"}, which this command cannot use. Restart it with its service manager.`,
+      )
     return { _tag: "replace", pty: service.state === "ready" ? "handoff" : "clear" } as const
+  }
   if (!service.compatible)
     return fail(
       "Background service uses an incompatible health protocol. Update this client or explicitly restart the service.",
@@ -33,6 +39,22 @@ export function decide(service: LocalService, options: DiscoverOptions) {
 
 function fail(message: string) {
   return { _tag: "fail" as const, error: new Error(message) }
+}
+
+/** The error for a managed service that is down for longer than a restart takes. */
+export function managedDown() {
+  return new Error(
+    "Background service is not running. Start it with its service manager, or run `opencode service unset managed` to let opencode commands start it.",
+  )
+}
+
+/** The error for `ensure()` running out of time. */
+export function timedOut(options: Pick<EnsureOptions, "managed">) {
+  return new Error(
+    options.managed
+      ? "Timed out waiting for the background service to answer"
+      : "Timed out waiting for the background service to start",
+  )
 }
 
 /**
